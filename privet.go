@@ -1013,6 +1013,9 @@ type HistoryEvent struct {
 	Timestamp int    // unix timestamp
 	UserIndex int    // access code slot or -1 if N/A
 	UserName  string // user name if applicable
+	// Identifiers are lowercase hex, or empty when missing, zero or malformed.
+	AccessorUUID      string // actor reported by the lock
+	RelatedDeviceUUID string // device in the event details
 }
 
 // LockEventName returns a human-readable name for a lock event type ID.
