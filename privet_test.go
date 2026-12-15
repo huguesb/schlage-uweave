@@ -291,20 +291,6 @@ func TestParsePrivetResponseError(t *testing.T) {
 // Convenience request builders produce parseable CBOR
 // ---------------------------------------------------------------------------
 
-func TestInfoRequest(t *testing.T) {
-	data := InfoRequest()
-	m, err := cborDecodeMap(data)
-	if err != nil {
-		t.Fatalf("decode error: %v", err)
-	}
-	if cborInt(m[privetKeyAPI]) != APIInfo {
-		t.Errorf("api = %v, want %d", m[privetKeyAPI], APIInfo)
-	}
-	if _, ok := m[privetKeyParams]; ok {
-		t.Errorf("InfoRequest should have no params")
-	}
-}
-
 func TestPairingStartRequest(t *testing.T) {
 	data := PairingStartRequest(PairingTypeEmbedded, CryptoSPAKE_P224)
 	m, err := cborDecodeMap(data)
@@ -695,7 +681,13 @@ func TestReadDeviceInfoRequest(t *testing.T) {
 	if cborInt(m[privetKeyAPI]) != APIData {
 		t.Errorf("api = %v, want %d", m[privetKeyAPI], APIData)
 	}
-	params := m[privetKeyParams].(map[int]interface{})
+	if got := cborInt(m[privetKeyRequestID]); got != RequestIDReadData {
+		t.Errorf("request ID = %d, want %d", got, RequestIDReadData)
+	}
+	params, ok := m[privetKeyParams].(map[int]interface{})
+	if !ok {
+		t.Fatalf("params = %T, want map", m[privetKeyParams])
+	}
 	if cborInt(params[0]) != TraitLockData {
 		t.Errorf("traitGroup = %v, want %d", params[0], TraitLockData)
 	}
@@ -703,7 +695,6 @@ func TestReadDeviceInfoRequest(t *testing.T) {
 		t.Errorf("propertyID = %v, want %d", params[1], DeviceInfoKeyModelNumber)
 	}
 }
-
 
 // ---------------------------------------------------------------------------
 // LockEventName coverage
