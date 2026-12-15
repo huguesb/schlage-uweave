@@ -540,6 +540,11 @@ Identifies code by PIN value at key 2.
 
 ## History Operations (Trait 3)
 
+The Go client returns the accessor and related device as separate lowercase
+hex strings in `HistoryEvent.AccessorUUID` and `HistoryEvent.RelatedDeviceUUID`.
+Missing, all-zero and malformed identifiers yield empty strings. A related
+device alone does not identify the person who operated the lock.
+
 ### Check Available
 ```
 {1:8, 2:2, 16:{0:3, 1:0, 2:{0:0}}}

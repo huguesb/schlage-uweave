@@ -1235,6 +1235,19 @@ func extractHistoryBatch(dataMap map[int]interface{}) []HistoryEvent {
 	return []HistoryEvent{parseHistoryEntry(dataMap)}
 }
 
+func historyUUID(value interface{}) string {
+	b, ok := value.([]byte)
+	if !ok || len(b) != 16 {
+		return ""
+	}
+	for _, octet := range b {
+		if octet != 0 {
+			return hex.EncodeToString(b)
+		}
+	}
+	return ""
+}
+
 // parseHistoryEntry extracts a HistoryEvent from a single history entry map.
 //
 //	0: [uuid]       — actor UUID (LOG_ACCESSOR_KEY)
@@ -1243,7 +1256,8 @@ func extractHistoryBatch(dataMap map[int]interface{}) []HistoryEvent {
 //	3: map          — event details (LOG_EVENTS_KEY): {0: event_type, 1: [device_uuid]}
 func parseHistoryEntry(m map[int]interface{}) HistoryEvent {
 	ev := HistoryEvent{
-		UserIndex: -1,
+		UserIndex:    -1,
+		AccessorUUID: historyUUID(m[HistoryEntryKeyAccessor]),
 	}
 
 	if v, ok := m[HistoryEntryKeyTimestamp]; ok {
@@ -1253,6 +1267,7 @@ func parseHistoryEntry(m map[int]interface{}) HistoryEvent {
 	// Event type is nested inside the events detail map at key 3
 	if details, ok := m[HistoryEntryKeyEvents]; ok {
 		if dm, ok := details.(map[int]interface{}); ok {
+			ev.RelatedDeviceUUID = historyUUID(dm[HistoryEventKeyDeviceUUID])
 			if v, ok := dm[HistoryEventKeyType]; ok {
 				ev.Type = cborInt(v)
 			}
