@@ -684,6 +684,23 @@ Response: MAC address as string.
 
 ---
 
+## Schlage Sense BE479
+
+An ESP32 client using the protocol below paired with a BE479, stored the
+owner tokens, reconnected and completed the claim and confirmation (steps
+1?7). It authenticated again after a controller reboot. The pairing start
+reply contained an unsigned session ID and a 56-byte commitment.
+
+Immediately after commissioning, the authenticated state reply contained
+LOCK_STATUS 3 (UNKNOWN), even with the bolt extended by hand. The lock
+subsequently reported 0 and 1. Check the position with a fresh state read
+after a motor command. The write acknowledgement alone does not report it.
+
+The same client added enabled and disabled keypad entries and read them
+back. It revoked a disabled test entry and verified its absence on a fresh
+read. These observations do not establish support for changing the enabled
+flag on an existing entry or for scheduled access.
+
 ## Commissioning Flow
 
 Steps marked ✓ are implemented and tested. Others are from app analysis.
