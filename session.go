@@ -424,8 +424,34 @@ func (s *Session) SetTime(unixSeconds int64) error {
 	return nil
 }
 
+// A missing status and an explicit zero have different meanings. cborInt
+// returns zero for a missing value, which would report the door as unlocked.
+func boltState(value interface{}) (locked, jammed bool, err error) {
+	var state int64
+	switch v := value.(type) {
+	case int:
+		state = int64(v)
+	case int64:
+		state = v
+	default:
+		return false, false, fmt.Errorf("session: missing or invalid lock status")
+	}
+	switch state {
+	case LockStateLocked, LockStateDeadlocked:
+		return true, false, nil
+	case LockStateUnlocked, LockStatePassageMode:
+		return false, false, nil
+	case LockStateJammed:
+		return true, true, nil
+	case LockStateMotorJammed:
+		return false, true, fmt.Errorf("session: motor jammed, bolt position unknown")
+	default:
+		return false, false, fmt.Errorf("session: unknown lock status %d", state)
+	}
+}
+
 // GetState queries the lock's current state.
-// Returns: locked (bool), battery (int, percentage), jammed (bool), doorState (int)
+// Only interpret locked when err is nil. A motor jam sets jammed even on error.
 func (s *Session) GetState() (locked bool, battery int, jammed bool, doorState int, err error) {
 	log.Debug("session: querying lock state")
 
@@ -444,20 +470,9 @@ func (s *Session) GetState() (locked bool, battery int, jammed bool, doorState i
 
 	// Navigate: result[1][0][0][1] → trait state properties
 	traitState := extractTraitState(resp.Result)
-	if traitState == nil {
-		log.Warn("session: could not find trait state in /state response")
-		return false, 0, false, DoorStateUnknown, nil
-	}
-
-	log.WithField("traitState", fmt.Sprintf("%+v", traitState)).Debug("session: trait state map")
-
-	if v, ok := traitState[PropLockStatus]; ok {
-		state := cborInt(v)
-		// JAMMED means bolt extended with difficulty — still locked.
-		// DEADLOCKED means bolt fully extended — also locked.
-		// MOTOR_JAMMED means motor stalled — bolt position uncertain.
-		locked = state == LockStateLocked || state == LockStateJammed || state == LockStateDeadlocked
-		jammed = state == LockStateJammed || state == LockStateMotorJammed
+	locked, jammed, err = boltState(traitState[PropLockStatus])
+	if err != nil {
+		return false, 0, jammed, DoorStateUnknown, err
 	}
 	if v, ok := traitState[PropBatteryLevel]; ok {
 		battery = cborInt(v)
@@ -1220,6 +1235,19 @@ func extractHistoryBatch(dataMap map[int]interface{}) []HistoryEvent {
 	return []HistoryEvent{parseHistoryEntry(dataMap)}
 }
 
+func historyUUID(value interface{}) string {
+	b, ok := value.([]byte)
+	if !ok || len(b) != 16 {
+		return ""
+	}
+	for _, octet := range b {
+		if octet != 0 {
+			return hex.EncodeToString(b)
+		}
+	}
+	return ""
+}
+
 // parseHistoryEntry extracts a HistoryEvent from a single history entry map.
 //
 //	0: [uuid]       — actor UUID (LOG_ACCESSOR_KEY)
@@ -1228,7 +1256,8 @@ func extractHistoryBatch(dataMap map[int]interface{}) []HistoryEvent {
 //	3: map          — event details (LOG_EVENTS_KEY): {0: event_type, 1: [device_uuid]}
 func parseHistoryEntry(m map[int]interface{}) HistoryEvent {
 	ev := HistoryEvent{
-		UserIndex: -1,
+		UserIndex:    -1,
+		AccessorUUID: historyUUID(m[HistoryEntryKeyAccessor]),
 	}
 
 	if v, ok := m[HistoryEntryKeyTimestamp]; ok {
@@ -1238,6 +1267,7 @@ func parseHistoryEntry(m map[int]interface{}) HistoryEvent {
 	// Event type is nested inside the events detail map at key 3
 	if details, ok := m[HistoryEntryKeyEvents]; ok {
 		if dm, ok := details.(map[int]interface{}); ok {
+			ev.RelatedDeviceUUID = historyUUID(dm[HistoryEventKeyDeviceUUID])
 			if v, ok := dm[HistoryEventKeyType]; ok {
 				ev.Type = cborInt(v)
 			}

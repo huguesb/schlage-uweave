@@ -540,6 +540,11 @@ Identifies code by PIN value at key 2.
 
 ## History Operations (Trait 3)
 
+The Go client returns the accessor and related device as separate lowercase
+hex strings in `HistoryEvent.AccessorUUID` and `HistoryEvent.RelatedDeviceUUID`.
+Missing, all-zero and malformed identifiers yield empty strings. A related
+device alone does not identify the person who operated the lock.
+
 ### Check Available
 ```
 {1:8, 2:2, 16:{0:3, 1:0, 2:{0:0}}}
@@ -683,6 +688,23 @@ Returns one network per call. Response:
 Response: MAC address as string.
 
 ---
+
+## Schlage Sense BE479
+
+An ESP32 client using the protocol below paired with a BE479, stored the
+owner tokens, reconnected and completed the claim and confirmation (steps
+1?7). It authenticated again after a controller reboot. The pairing start
+reply contained an unsigned session ID and a 56-byte commitment.
+
+Immediately after commissioning, the authenticated state reply contained
+LOCK_STATUS 3 (UNKNOWN), even with the bolt extended by hand. The lock
+subsequently reported 0 and 1. Check the position with a fresh state read
+after a motor command. The write acknowledgement alone does not report it.
+
+The same client added enabled and disabled keypad entries and read them
+back. It revoked a disabled test entry and verified its absence on a fresh
+read. These observations do not establish support for changing the enabled
+flag on an existing entry or for scheduled access.
 
 ## Commissioning Flow
 
