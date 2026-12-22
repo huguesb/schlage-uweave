@@ -412,13 +412,11 @@ func (s *Session) Claim() error {
 		return fmt.Errorf("session: access control claim error: %w", claimResp.Error)
 	}
 
-	log.WithField("result", fmt.Sprintf("%+v", claimResp.Result)).Debug("session: claim response")
-
 	// Step 2: Extract mCat from response.
 	// ParsePrivetResponse already extracts the outer 0x11, so CAT is at result[0].
 	catVal, ok := claimResp.Result[0]
 	if !ok {
-		return fmt.Errorf("session: claim response missing CAT bytes (key 0), got: %+v", claimResp.Result)
+		return fmt.Errorf("session: claim response missing CAT bytes (key 0)")
 	}
 	catBytes, ok := catVal.([]byte)
 	if !ok {
@@ -437,7 +435,6 @@ func (s *Session) Claim() error {
 		return fmt.Errorf("session: access control confirm error: %w", confirmResp.Error)
 	}
 
-	log.WithField("result", fmt.Sprintf("%+v", confirmResp.Result)).Debug("session: confirm response")
 	log.Info("session: access control claim/confirm complete")
 	return nil
 }
@@ -579,9 +576,12 @@ func (s *Session) AddAccessCode(code string, name string) error {
 	}
 
 	// Convert PIN string to integer (e.g. "1234" → 1234)
-	codeNum, err := strconv.ParseInt(code, 10, 64)
+	codeNum, err := parsePIN(code)
 	if err != nil {
-		return fmt.Errorf("session: invalid PIN code %q: %w", code, err)
+		return err
+	}
+	if len(code) < 4 || len(code) > 8 {
+		return errors.New("session: invalid PIN code: must be 4 to 8 digits")
 	}
 
 	req := AddAccessCodeRequest(uuid, name, codeNum, false)
@@ -593,18 +593,32 @@ func (s *Session) AddAccessCode(code string, name string) error {
 		return fmt.Errorf("session: add access code error: %w", resp.Error)
 	}
 
-	log.WithField("result", fmt.Sprintf("%+v", resp.Result)).Debug("session: add access code response")
 	log.WithField("name", name).Info("session: access code added successfully")
 	return nil
+}
+
+// parsePIN converts a PIN of ASCII digits to the integer used on the wire.
+// Its errors must not contain the PIN, as callers are likely to log them.
+func parsePIN(code string) (int64, error) {
+	for _, c := range code {
+		if c < '0' || c > '9' {
+			return 0, errors.New("session: invalid PIN code: must contain only digits")
+		}
+	}
+	n, err := strconv.ParseInt(code, 10, 64)
+	if err != nil { // empty or too long; err would quote the PIN
+		return 0, errors.New("session: invalid PIN code: bad length")
+	}
+	return n, nil
 }
 
 // RemoveAccessCode removes a keypad access code by PIN.
 func (s *Session) RemoveAccessCode(code string) error {
 	log.Debug("session: removing access code")
 
-	codeNum, err := strconv.ParseInt(code, 10, 64)
+	codeNum, err := parsePIN(code)
 	if err != nil {
-		return fmt.Errorf("session: invalid PIN code %q: %w", code, err)
+		return err
 	}
 
 	req := RemoveAccessCodeRequest(codeNum)
@@ -616,7 +630,6 @@ func (s *Session) RemoveAccessCode(code string) error {
 		return fmt.Errorf("session: remove access code error: %w", resp.Error)
 	}
 
-	log.WithField("result", fmt.Sprintf("%+v", resp.Result)).Debug("session: remove access code response")
 	log.Info("session: access code removed successfully")
 	return nil
 }
@@ -709,7 +722,7 @@ func (s *Session) ListAccessCodes() ([]AccessCode, error) {
 		if readResp.Error != nil {
 			return codes, fmt.Errorf("session: list access codes read error: %w", readResp.Error)
 		}
-		log.WithField("result", fmt.Sprintf("%+v", readResp.Result)).Debug("session: access code read response")
+		log.Debug("session: access code read response") // the result contains the PIN
 
 		// Code data is at resp.Result[17] (privetKeyResult) as a flat map
 		codeDataVal, ok := readResp.Result[privetKeyResult]
@@ -812,6 +825,9 @@ func (s *Session) SetAlarmSensitivity(sensitivity int) error {
 // SetAccessCodeLength sets the PIN length for keypad access codes (4-8 digits).
 // This should be called during commissioning before the first access code is added.
 func (s *Session) SetAccessCodeLength(length int) error {
+	if length < 4 || length > 8 {
+		return fmt.Errorf("session: invalid access code length %d: must be 4 to 8", length)
+	}
 	log.WithField("length", length).Debug("session: setting access code length")
 
 	req := SetAccessCodeLengthRequest(length)
