@@ -440,11 +440,11 @@ func (s *Session) Claim() error {
 }
 
 // SetTimezone writes the timezone offset to the lock.
-// offset is the timezone offset in minutes from UTC (e.g., -300 for EST).
-func (s *Session) SetTimezone(offsetMinutes int) error {
-	log.WithField("offset", offsetMinutes).Debug("session: setting timezone")
+// The offset from UTC is in quarter-hours, not minutes (e.g., -20 for EST).
+func (s *Session) SetTimezone(quarterHours int) error {
+	log.WithField("offset", quarterHours).Debug("session: setting timezone")
 
-	req := WriteSettingRequest(PropTimeZone, offsetMinutes, s.getUserID())
+	req := WriteSettingRequest(PropTimeZone, quarterHours, s.getUserID())
 	resp, err := s.sendRPC(req)
 	if err != nil {
 		return fmt.Errorf("session: set timezone failed: %w", err)
@@ -843,7 +843,7 @@ func (s *Session) SetAccessCodeLength(length int) error {
 	return nil
 }
 
-// GetTimezone reads the lock's timezone offset in minutes from UTC.
+// GetTimezone reads the lock's timezone offset from UTC, in quarter-hours.
 func (s *Session) GetTimezone() (int, error) {
 	log.Debug("session: reading timezone")
 

@@ -29,7 +29,7 @@ See [PROTOCOL.md](PROTOCOL.md) for the full reverse-engineered protocol specific
 ## Usage
 
 ```go
-import "golang.betakappaphi.com/schlage-uweave"
+import schlage "golang.betakappaphi.com/schlage-uweave"
 ```
 
 Provide a `Transport` implementation for your BLE stack, then use `Session` to interact with the lock:
@@ -37,10 +37,13 @@ Provide a `Transport` implementation for your BLE stack, then use `Session` to i
 ```go
 s := schlage.NewSession(transport)
 
-// First time: pair with the lock
+// First time: pair with the lock, then disconnect
+err := s.Connect(schlage.CryptoModePassthrough)
 creds, err := s.Pair(pairingCode)
 
-// Subsequent connections: authenticate and control
+// Subsequent connections, each with a new transport and session:
+// authenticate and control
+err = s.Connect(schlage.CryptoModeTokenSHA256)
 err = s.Authenticate(creds)
 err = s.Unlock()
 err = s.Lock()

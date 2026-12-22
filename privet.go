@@ -1007,7 +1007,7 @@ type LockSettings struct {
 	LockAndLeave     bool // one-touch locking
 	AlarmMode        int  // alarm mode
 	AlarmSensitivity int  // alarm sensitivity
-	TimezoneOffset   int  // UTC offset in minutes
+	TimezoneOffset   int  // UTC offset in quarter-hours
 	OperatingMode    int  // 0=Schlage, 1=Simultaneous (Matter)
 	CodeLength       int  // PIN digit count (4-8), 0 if unset
 	DST              *DSTTimes // nil if read failed

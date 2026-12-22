@@ -301,7 +301,7 @@ write=N/read=N+1 pattern across all properties. Write IDs return error 2
 | 0x0C | 0x0D | Lock-and-Leave | 1 | 0=off, 1=on |
 | 0x0E | 0x0F | Access Code Length | 6 | 4-8 digits; write uses special reqType 2 |
 | 0x12 | 0x13 | DST Times | {0:0, 1:[0,0,0,1], 2:[0,0,0,1]} | Write uses reqType 1; read returns structured map |
-| 0x14 | 0x15 | Timezone | 0 | UTC offset in minutes |
+| 0x14 | 0x15 | Timezone | 0 | UTC offset in quarter-hours (e.g., -28 for UTC-7) |
 | 0x18 | 0x19 | ? (unknown) | 0 | Undocumented write/read pair |
 | 0x1A | 0x1B | Simultaneous / Op Mode | error 5 | Not supported on BE459; Encode/Walton WiFi only |
 | — | 0x1C | Max User Codes | error 5 | Needs `saveLockConfigGroup(28, 1)`, not `requestData` |
@@ -324,7 +324,7 @@ Write: `saveData(5, <writeID>, <value>)` → `{1:8, 2:7, 16:{0:5, 1:<writeID>, 2
 | Alarm Mode | 0x08 | 0x09 | int | Alarm selection |
 | Alarm Sensitivity | 0x0A | 0x0B | int | Sensitivity level |
 | Lock-and-Leave | 0x0C | 0x0D | int | 0=off, 1=on (one-touch locking) |
-| Timezone | 0x14 | 0x15 | int | UTC offset in minutes (e.g., -300 for EST) |
+| Timezone | 0x14 | 0x15 | int | UTC offset in quarter-hours (e.g., -20 for EST, -28 for PDT) |
 | ? (unknown) | 0x18 | 0x19 | int | Reads as 0 on BE459; purpose unknown |
 
 ### Special-Format Properties
@@ -695,7 +695,7 @@ Steps marked ✓ are implemented and tested. Others are from app analysis.
 5. ✓ Send CAT (`/auth`)
 6. ✓ **Claim**: `{1:24, 2:4}` → response has CAT bytes at `result[0]`
 7. ✓ **Confirm**: `{1:25, 2:5, 16:{0:<cat_bytes>}}`
-8. ✓ **Set Timezone**: `saveData(5, 0x14, <offset_minutes>)`
+8. ✓ **Set Timezone**: `saveData(5, 0x14, <offset_quarter_hours>)`
    - `{1:8, 2:7, 16:{0:5, 1:20, 2:{0:<offset>, 1:<userId>}}}`
 9. *(untested)* **Set DST Times**: `{1:8, 2:1, 16:{0:5, 1:18, 2:{0:1, 1:<start_bytes>, 2:<end_bytes>}}}`
 10. ✓ Read serial number, model name, firmware version
