@@ -1231,7 +1231,9 @@ func (s *Session) GetHistory(maxEntries int) ([]HistoryEvent, error) {
 	if maxEntries <= 0 {
 		maxEntries = 200 // safety cap
 	}
+	// On error, the events read so far are returned along with it.
 	var events []HistoryEvent
+	moreAvailable := 0
 	for len(events) < maxEntries {
 		// readLogsInGroupOf: BE459 uses 1 (SenseBleDeviceService),
 		// other models (Denali etc.) may support up to HistoryBatchSize (5).
@@ -1258,6 +1260,12 @@ func (s *Session) GetHistory(maxEntries int) ([]HistoryEvent, error) {
 			break
 		}
 
+		// Check key 4 for more available
+		moreAvailable = 0
+		if v, ok := dataMap[HistoryEntryKeyMoreAvailable]; ok {
+			moreAvailable = cborInt(v)
+		}
+
 		// Extract entries — batch mode (keys 0x0A–0x0E) or single flat entry
 		batch := extractHistoryBatch(dataMap)
 		if len(batch) == 0 {
@@ -1267,16 +1275,14 @@ func (s *Session) GetHistory(maxEntries int) ([]HistoryEvent, error) {
 		}
 		events = append(events, batch...)
 
-		// Check key 4 for more available
-		moreAvailable := 0
-		if v, ok := dataMap[HistoryEntryKeyMoreAvailable]; ok {
-			moreAvailable = cborInt(v)
-		}
 		if moreAvailable <= 0 {
 			break
 		}
 	}
 
+	if moreAvailable > 0 && len(events) < maxEntries {
+		return events, fmt.Errorf("session: history incomplete: got %d events, lock reports more", len(events))
+	}
 	if len(events) > maxEntries {
 		events = events[:maxEntries] // batches may overshoot
 	}

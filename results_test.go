@@ -95,8 +95,17 @@ func TestListAccessCodesIncomplete(t *testing.T) {
 func TestGetHistoryTerminates(t *testing.T) {
 	stuck := dataReply(cmap{4: 1, 10: 0}) // claims more, has no entry
 	s, tr := scripted(dataReply(1), stuck, stuck, stuck)
-	if events, err := s.GetHistory(5); len(events) != 0 || err != nil || tr.receives != 2 {
+	if events, err := s.GetHistory(5); len(events) != 0 || err == nil || tr.receives != 2 {
 		t.Errorf("got %d events, err %v, %d receives", len(events), err, tr.receives)
+	}
+	entry := func(more int) cmap { return dataReply(cmap{1: 1700000000, 4: more}) }
+	s, _ = scripted(dataReply(1), entry(1), cmap{17: cmap{4: 0}})
+	if events, err := s.GetHistory(5); len(events) != 1 || err == nil {
+		t.Errorf("cut short: got %d events, err %v; want 1 and an error", len(events), err)
+	}
+	s, _ = scripted(dataReply(1), entry(1), entry(0))
+	if events, err := s.GetHistory(5); len(events) != 2 || err != nil {
+		t.Errorf("complete: got %d events, err %v; want 2", len(events), err)
 	}
 	batch := dataReply(cmap{4: 1, 10: cmap{1: 1}, 11: cmap{1: 2}, 12: cmap{1: 3}})
 	s, _ = scripted(dataReply(1), batch)
