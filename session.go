@@ -3,9 +3,11 @@ package schlage_uweave
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -16,9 +18,35 @@ import (
 // Spells "ble2mqtt-schlage" in ASCII.
 var staticUserID = []byte("ble2mqtt-schlage")
 
+// ErrSessionBroken is matched (with errors.Is) by the error of any exchange with
+// the lock that failed midway, and by all later calls on that session. Requests
+// and responses may be out of step at that point: a late response would be taken
+// for the answer to the next request. The outcome of the failed command is
+// unknown. To recover, drop the BLE connection and call Connect on a new one.
+var ErrSessionBroken = errors.New("session: broken, reconnect to the lock")
+
+// sessionBrokenError matches ErrSessionBroken and wraps the original failure.
+type sessionBrokenError struct{ cause error }
+
+func (e *sessionBrokenError) Error() string        { return ErrSessionBroken.Error() + ": " + e.cause.Error() }
+func (e *sessionBrokenError) Is(target error) bool { return target == ErrSessionBroken }
+func (e *sessionBrokenError) Unwrap() error        { return e.cause }
+
+var errNotConnected = errors.New("session: not connected (call Connect first)")
+
 // Session represents an active uWeave BLE session with a Schlage lock.
+//
+// Once Connect and Pair or Authenticate have returned, its methods may be called
+// from several goroutines: each request/response exchange is atomic. Methods that
+// read a list from the lock (ListAccessCodes, GetHistory) use a cursor kept by the
+// lock, so two calls of the same one should not overlap.
 type Session struct {
 	transport Transport
+
+	// mu is held for each exchange with the lock. It guards the fields below,
+	// except credentials.
+	mu     sync.Mutex
+	broken error // set by the first failed exchange, cleared by Connect
 
 	conn       *ConnectionState
 	fragmenter *Fragmenter
@@ -51,7 +79,13 @@ func NewSession(transport Transport) *Session {
 // Connect performs the uWeave connection handshake (ConnectionRequest/Confirm).
 // Use CryptoModePassthrough for initial pairing (no SAT yet),
 // or CryptoModeTokenSHA256 for authenticated sessions.
+//
+// A Session can be connected again after its BLE connection was replaced.
 func (s *Session) Connect(cryptoMode byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reset()
+
 	log.Debug("session: sending ConnectionRequest")
 
 	reqBytes, clientRandom := NewConnectionRequest(MaxDefaultPacketSize, cryptoMode)
@@ -94,10 +128,26 @@ func (s *Session) Connect(cryptoMode byte) error {
 	return nil
 }
 
+// reset forgets everything tied to the previous connection. In particular, the
+// next handshake must not be encrypted with the previous session's keys.
+func (s *Session) reset() {
+	s.conn = nil
+	s.fragmenter = nil
+	s.cipher = nil
+	s.clientRandom = nil
+	s.serverRandom = nil
+	s.credentials = nil
+	s.broken = nil
+}
+
 // ConnectDirect sets up the session without the uWeave transport handshake.
 // Some lock firmware (e.g., Schlage Arrive) may skip the ConnectionRequest/Confirm
 // exchange and go straight to the Privet RPC layer.
 func (s *Session) ConnectDirect() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.reset()
+
 	log.Debug("session: skipping uWeave transport handshake (direct mode)")
 	s.conn = &ConnectionState{
 		MaxPacketSize: MaxDefaultPacketSize,
@@ -235,8 +285,12 @@ func (s *Session) Pair(password string) (*StoredCredentials, error) {
 func (s *Session) Authenticate(creds *StoredCredentials) error {
 	log.Debug("session: authenticating with stored credentials")
 
-	if s.clientRandom == nil || s.serverRandom == nil {
+	if len(s.clientRandom) < 12 || len(s.serverRandom) < 12 {
 		return fmt.Errorf("session: missing client/server random (Connect with CryptoModeTokenSHA256 first)")
+	}
+	if s.cipher != nil {
+		// The same randoms would give the same keys, and reuse their nonces.
+		return fmt.Errorf("session: already authenticated on this connection (Connect again first)")
 	}
 
 	// Step 1: Deserialize the SAT
@@ -266,14 +320,12 @@ func (s *Session) Authenticate(creds *StoredCredentials) error {
 	}
 	log.WithField("len", len(satPrimeBytes)).Debug("session: sending SAT' for channel encryption handshake")
 
-	if err := s.sendMessage(satPrimeBytes); err != nil {
-		return fmt.Errorf("session: failed to send SAT': %w", err)
-	}
-
 	// Step 4: Receive 16-byte MAC response from the lock
-	serverResponse, err := s.receiveMessage()
+	s.mu.Lock()
+	serverResponse, err := s.exchange(satPrimeBytes)
+	s.mu.Unlock()
 	if err != nil {
-		return fmt.Errorf("session: failed to receive SAT handshake response: %w", err)
+		return fmt.Errorf("session: SAT handshake failed: %w", err)
 	}
 	log.WithField("len", len(serverResponse)).Debug("session: SAT handshake response received")
 
@@ -296,7 +348,9 @@ func (s *Session) Authenticate(creds *StoredCredentials) error {
 	}
 
 	// Step 6: Create session cipher (we are the client)
+	s.mu.Lock()
 	s.cipher = NewSessionCipher(keys, true)
+	s.mu.Unlock()
 	log.Info("session: encrypted channel established")
 
 	// Step 7: Send /auth Privet RPC with the CAT token.
@@ -1333,21 +1387,46 @@ func (s *Session) receiveMessage() ([]byte, error) {
 	return data, nil
 }
 
+// exchange sends a message and waits for the response. s.mu must be held.
+//
+// Any failure breaks the session. The packet and cipher counters may have moved on
+// one side only, and the response may still arrive: it would decrypt correctly as
+// the response to the next request, and so on for all later ones.
+func (s *Session) exchange(message []byte) ([]byte, error) {
+	if s.broken != nil {
+		return nil, s.broken
+	}
+	if s.conn == nil {
+		return nil, errNotConnected
+	}
+	if err := s.sendMessage(message); err != nil {
+		return nil, s.breakSession(err)
+	}
+	response, err := s.receiveMessage()
+	if err != nil {
+		return nil, s.breakSession(err)
+	}
+	return response, nil
+}
+
+func (s *Session) breakSession(cause error) error {
+	s.broken = &sessionBrokenError{cause: cause}
+	return s.broken
+}
+
 // sendRPC sends a Privet RPC request and waits for the response.
 func (s *Session) sendRPC(requestBytes []byte) (*PrivetResponse, error) {
-	err := s.sendMessage(requestBytes)
-	if err != nil {
-		return nil, err
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
-	responseBytes, err := s.receiveMessage()
+	responseBytes, err := s.exchange(requestBytes)
 	if err != nil {
 		return nil, err
 	}
 
 	resp, err := ParsePrivetResponse(responseBytes)
 	if err != nil {
-		return nil, fmt.Errorf("session: failed to parse response: %w", err)
+		return nil, s.breakSession(fmt.Errorf("session: failed to parse response: %w", err))
 	}
 
 	log.WithField("requestID", resp.RequestID).Debug("session: RPC response received")
