@@ -191,6 +191,10 @@ func (f *Fragmenter) Fragment(msg []byte) [][]byte {
 	return packets
 }
 
+// maxAssembledSize bounds a reassembled message, so that a peer that never sends
+// a last packet cannot grow the buffer forever. Real messages are well under 1 KiB.
+const maxAssembledSize = 64 << 10
+
 // Assembler handles reassembling incoming BLE packets into complete messages.
 type Assembler struct {
 	buf     []byte
@@ -223,6 +227,11 @@ func (a *Assembler) Feed(packet []byte) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("received continuation packet without first packet")
 	}
 
+	if len(a.buf)+len(packet)-1 > maxAssembledSize {
+		a.buf = nil
+		a.started = false
+		return nil, false, fmt.Errorf("message exceeds %d bytes", maxAssembledSize)
+	}
 	a.buf = append(a.buf, packet[1:]...)
 
 	if hdr.IsLast {

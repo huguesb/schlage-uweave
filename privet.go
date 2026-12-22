@@ -160,6 +160,11 @@ func cborEncodeMap(m map[int]interface{}) ([]byte, error) {
 
 var errCBORTruncated = errors.New("cbor: truncated input")
 
+// cborMaxDepth bounds how deeply arrays and maps may nest. The deepest known
+// response (/state) uses 6 levels. Without a limit, hostile input could
+// exhaust the stack, which Go cannot recover from.
+const cborMaxDepth = 32
+
 // CborDecodeRaw decodes arbitrary CBOR bytes and returns the decoded value.
 func CborDecodeRaw(data []byte) (interface{}, error) {
 	v, _, err := cborDecodeValue(data)
@@ -169,19 +174,43 @@ func CborDecodeRaw(data []byte) (interface{}, error) {
 // cborDecodeValue decodes one CBOR value from data, returning the value and
 // the number of bytes consumed.
 func cborDecodeValue(data []byte) (interface{}, int, error) {
+	return cborDecodeNested(data, 0)
+}
+
+// cborDecodeNested is cborDecodeValue for a value inside depth containers.
+func cborDecodeNested(data []byte, depth int) (interface{}, int, error) {
+	if depth > cborMaxDepth {
+		return nil, 0, errors.New("cbor: nesting too deep")
+	}
 	if len(data) == 0 {
 		return nil, 0, errCBORTruncated
 	}
 	major := data[0] & 0xe0
-	addl := data[0] & 0x1f
 
 	rawVal, hdrLen, err := cborDecodeArgument(data)
 	if err != nil {
 		return nil, 0, err
 	}
 
+	// Check declared lengths against the input before converting them to int or
+	// allocating: the peer chooses them, and is not authenticated during pairing.
+	remaining := uint64(len(data) - hdrLen)
+	switch major {
+	case cborBytes, cborText, cborArray: // at least one byte per element
+		if rawVal > remaining {
+			return nil, 0, errCBORTruncated
+		}
+	case cborMap: // at least two bytes per entry
+		if rawVal > remaining/2 {
+			return nil, 0, errCBORTruncated
+		}
+	}
+
 	switch major {
 	case cborUint:
+		if rawVal > math.MaxInt64 {
+			return nil, 0, errors.New("cbor: unsigned integer overflow")
+		}
 		return int64(rawVal), hdrLen, nil
 
 	case cborNegInt:
@@ -193,25 +222,19 @@ func cborDecodeValue(data []byte) (interface{}, int, error) {
 
 	case cborBytes:
 		end := hdrLen + int(rawVal)
-		if len(data) < end {
-			return nil, 0, errCBORTruncated
-		}
 		b := make([]byte, rawVal)
 		copy(b, data[hdrLen:end])
 		return b, end, nil
 
 	case cborText:
 		end := hdrLen + int(rawVal)
-		if len(data) < end {
-			return nil, 0, errCBORTruncated
-		}
 		return string(data[hdrLen:end]), end, nil
 
 	case cborArray:
 		offset := hdrLen
 		arr := make([]interface{}, 0, rawVal)
 		for i := uint64(0); i < rawVal; i++ {
-			v, n, err := cborDecodeValue(data[offset:])
+			v, n, err := cborDecodeNested(data[offset:], depth+1)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -224,7 +247,7 @@ func cborDecodeValue(data []byte) (interface{}, int, error) {
 		offset := hdrLen
 		m := make(map[int]interface{}, rawVal)
 		for i := uint64(0); i < rawVal; i++ {
-			kv, kn, err := cborDecodeValue(data[offset:])
+			kv, kn, err := cborDecodeNested(data[offset:], depth+1)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -235,7 +258,7 @@ func cborDecodeValue(data []byte) (interface{}, int, error) {
 				return nil, 0, fmt.Errorf("cbor: expected integer map key, got %T", kv)
 			}
 
-			vv, vn, err := cborDecodeValue(data[offset:])
+			vv, vn, err := cborDecodeNested(data[offset:], depth+1)
 			if err != nil {
 				return nil, 0, err
 			}
@@ -245,7 +268,6 @@ func cborDecodeValue(data []byte) (interface{}, int, error) {
 		return m, offset, nil
 
 	default:
-		_ = addl
 		return nil, 0, fmt.Errorf("cbor: unsupported major type %d", major>>5)
 	}
 }
