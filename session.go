@@ -1467,5 +1467,22 @@ func (s *Session) sendRPC(requestBytes []byte) (*PrivetResponse, error) {
 	}
 
 	log.WithField("requestID", resp.RequestID).Debug("session: RPC response received")
+	if resp.Error == nil {
+		resp.Error = dataStatusError(requestBytes, resp)
+	}
 	return resp, nil
+}
+
+// dataStatusError returns the error in the result of a /data request, if any.
+// These results are {4: <status>, 17: <data>}, with a status of 0 on success.
+// Results of other APIs have no status, and may use key 4 for something else.
+func dataStatusError(requestBytes []byte, resp *PrivetResponse) *PrivetError {
+	req, err := cborDecodeMap(requestBytes)
+	if err != nil || cborInt(req[privetKeyAPI]) != APIData {
+		return nil
+	}
+	if code := cborInt(resp.Result[privetKeyErrorCode]); code != 0 {
+		return &PrivetError{Code: code, Message: "error status in result"}
+	}
+	return nil
 }
