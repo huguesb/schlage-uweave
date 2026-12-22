@@ -694,6 +694,9 @@ func ParsePrivetResponse(data []byte) (*PrivetResponse, error) {
 				}
 			}
 			resp.Error = pe
+		} else {
+			// Not the documented shape, but certainly not a success.
+			resp.Error = &PrivetError{Code: cborInt(errMap), Message: "malformed error in response"}
 		}
 	}
 

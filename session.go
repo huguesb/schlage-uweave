@@ -480,6 +480,10 @@ func (s *Session) SetTime(unixSeconds int64) error {
 
 // GetState queries the lock's current state.
 // Returns: locked (bool), battery (int, percentage), jammed (bool), doorState (int)
+//
+// A response without a lock status is an error. locked is false with a nil error
+// when the lock itself reports UNKNOWN, or MOTOR_JAMMED (jammed is then true):
+// the bolt position is uncertain in both cases.
 func (s *Session) GetState() (locked bool, battery int, jammed bool, doorState int, err error) {
 	log.Debug("session: querying lock state")
 
@@ -499,8 +503,10 @@ func (s *Session) GetState() (locked bool, battery int, jammed bool, doorState i
 	// Navigate: result[1][0][0][1] → trait state properties
 	traitState := extractTraitState(resp.Result)
 	if traitState == nil {
-		log.Warn("session: could not find trait state in /state response")
-		return false, 0, false, DoorStateUnknown, nil
+		return false, 0, false, DoorStateUnknown, fmt.Errorf("session: no trait state in /state response")
+	}
+	if _, ok := traitState[PropLockStatus].(int64); !ok {
+		return false, 0, false, DoorStateUnknown, fmt.Errorf("session: no lock status in /state response")
 	}
 
 	log.WithField("traitState", fmt.Sprintf("%+v", traitState)).Debug("session: trait state map")
@@ -691,7 +697,9 @@ func (s *Session) ListAccessCodes() ([]AccessCode, error) {
 	//   Encode WKD/Walton: 250, Encode other: 100, Sense (e.g. BE459): 30.
 	// The loop always terminates early on moreAvailable == 0.
 	const maxCodes = 250
+	// On error, the codes read so far are returned along with it.
 	var codes []AccessCode
+	moreAvailable := 0
 	for i := 0; i < maxCodes; i++ {
 		readReq := ListAccessCodesReadRequest()
 		readResp, err := s.sendRPC(readReq)
@@ -719,13 +727,17 @@ func (s *Session) ListAccessCodes() ([]AccessCode, error) {
 		codes = append(codes, ac)
 
 		// Check key 0x0A (10) for more available
-		moreAvailable := 0
+		moreAvailable = 0
 		if v, ok := codeData[AccessCodeKeyMoreAvailable]; ok {
 			moreAvailable = cborInt(v)
 		}
 		if moreAvailable <= 0 {
 			break
 		}
+	}
+
+	if moreAvailable > 0 {
+		return codes, fmt.Errorf("session: access code list incomplete: got %d, lock reports %d more", len(codes), moreAvailable)
 	}
 
 	log.WithField("count", len(codes)).Info("session: access codes retrieved")
@@ -954,7 +966,8 @@ func (s *Session) ProbeProperty(trait, property int) (*PrivetResponse, error) {
 	return s.sendRPC(req)
 }
 
-// GetSettings reads all configurable lock settings.
+// GetSettings reads all configurable lock settings. Settings that the lock answers
+// with an error (not supported by all models) are left at their zero value.
 func (s *Session) GetSettings() (*LockSettings, error) {
 	log.Debug("session: reading lock settings")
 
@@ -979,11 +992,8 @@ func (s *Session) GetSettings() (*LockSettings, error) {
 		req := ReadSettingRequest(r.key)
 		resp, err := s.sendRPC(req)
 		if err != nil {
-			log.WithFields(log.Fields{
-				"setting": r.name,
-				"error":   err,
-			}).Warn("session: failed to read setting, skipping")
-			continue
+			// Not an answer from the lock: the values left would read as zeros.
+			return nil, fmt.Errorf("session: failed to read %s: %w", r.name, err)
 		}
 		if resp.Error != nil {
 			log.WithFields(log.Fields{
@@ -1034,14 +1044,18 @@ func (s *Session) GetSettings() (*LockSettings, error) {
 		"operatingMode":    settings.OperatingMode,
 	}).Info("session: lock settings retrieved")
 
-	// Code length (best-effort, separate read pattern)
+	// Code length and DST times may not be supported: skip them if the lock
+	// answers with an error, but not if it does not answer.
+	var privetErr *PrivetError
 	if codeLen, err := s.GetAccessCodeLength(); err == nil {
 		settings.CodeLength = codeLen
+	} else if !errors.As(err, &privetErr) {
+		return nil, err
 	}
-
-	// DST times (best-effort)
 	if dst, err := s.GetDSTTimes(); err == nil {
 		settings.DST = dst
+	} else if !errors.As(err, &privetErr) {
+		return nil, err
 	}
 
 	return settings, nil
@@ -1067,7 +1081,8 @@ func (s *Session) writeSetting(propertyKey int, value interface{}, name string) 
 // Device info
 // ---------------------------------------------------------------------------
 
-// GetDeviceInfo reads all device information properties.
+// GetDeviceInfo reads all device information properties. Those that the lock
+// answers with an error are left at their zero value.
 func (s *Session) GetDeviceInfo() (*DeviceInfo, error) {
 	log.Debug("session: reading device info")
 
@@ -1092,11 +1107,8 @@ func (s *Session) GetDeviceInfo() (*DeviceInfo, error) {
 		req := ReadDeviceInfoRequest(r.key)
 		resp, err := s.sendRPC(req)
 		if err != nil {
-			log.WithFields(log.Fields{
-				"property": r.name,
-				"error":    err,
-			}).Warn("session: failed to read device info property, skipping")
-			continue
+			// Not an answer from the lock: the values left would read as zeros.
+			return nil, fmt.Errorf("session: failed to read %s: %w", r.name, err)
 		}
 		if resp.Error != nil {
 			log.WithFields(log.Fields{
@@ -1232,6 +1244,11 @@ func (s *Session) GetHistory(maxEntries int) ([]HistoryEvent, error) {
 
 		// Extract entries — batch mode (keys 0x0A–0x0E) or single flat entry
 		batch := extractHistoryBatch(dataMap)
+		if len(batch) == 0 {
+			// Without progress, a set "more available" flag would loop forever.
+			log.Warn("session: no usable entry in history read response")
+			break
+		}
 		events = append(events, batch...)
 
 		// Check key 4 for more available
@@ -1242,6 +1259,10 @@ func (s *Session) GetHistory(maxEntries int) ([]HistoryEvent, error) {
 		if moreAvailable <= 0 {
 			break
 		}
+	}
+
+	if len(events) > maxEntries {
+		events = events[:maxEntries] // batches may overshoot
 	}
 
 	log.WithField("totalEvents", len(events)).Info("session: lock history retrieved")
