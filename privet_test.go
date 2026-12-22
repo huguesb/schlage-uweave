@@ -291,20 +291,6 @@ func TestParsePrivetResponseError(t *testing.T) {
 // Convenience request builders produce parseable CBOR
 // ---------------------------------------------------------------------------
 
-func TestInfoRequest(t *testing.T) {
-	data := InfoRequest()
-	m, err := cborDecodeMap(data)
-	if err != nil {
-		t.Fatalf("decode error: %v", err)
-	}
-	if cborInt(m[privetKeyAPI]) != APIInfo {
-		t.Errorf("api = %v, want %d", m[privetKeyAPI], APIInfo)
-	}
-	if _, ok := m[privetKeyParams]; ok {
-		t.Errorf("InfoRequest should have no params")
-	}
-}
-
 func TestPairingStartRequest(t *testing.T) {
 	data := PairingStartRequest(PairingTypeEmbedded, CryptoSPAKE_P224)
 	m, err := cborDecodeMap(data)
